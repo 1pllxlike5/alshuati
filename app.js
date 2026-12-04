@@ -4,8 +4,13 @@
 
   /* ---------- 数据 ---------- */
   const BANK = window.QUESTION_BANK || { meta: {}, questions: [] };
-  const QUESTIONS = BANK.questions || [];
-  const BY_ID = new Map(QUESTIONS.map(q => [q.id, q]));
+  const ALL_QUESTIONS = BANK.questions || [];
+  const SUBJECTS = (BANK.meta && Array.isArray(BANK.meta.subjects) && BANK.meta.subjects.length)
+    ? BANK.meta.subjects
+    : [{ id: 'algo', name: '算法设计与分析', short: '算法' }];
+  let QUESTIONS = [];
+  let BY_ID = new Map();
+  let CHAPTERS = [];
   const TYPE_META = {
     single: { label: '单选', cls: 'single' },
     multi: { label: '多选', cls: 'multi' },
@@ -18,15 +23,27 @@
   const DIFFS = ['简单', '中等', '困难'];
   const DIFF_CLS = { '简单': 'easy', '中等': 'medium', '困难': 'hard' };
 
-  const CHAPTERS = (function () {
-    if (BANK.meta && Array.isArray(BANK.meta.chapters) && BANK.meta.chapters.length) return BANK.meta.chapters;
+  const subjectDef = id => SUBJECTS.find(s => s.id === id) || SUBJECTS[0];
+  const currentSubject = () => subjectDef(S.ui.subject);
+  function computeChapters() {
     const m = new Map();
     for (const q of QUESTIONS) {
       if (!m.has(q.chapter)) m.set(q.chapter, { num: q.chapter, name: q.chapterName, short: q.chapterShort || q.chapterName, total: 0 });
       m.get(q.chapter).total++;
     }
     return [...m.values()].sort((a, b) => a.num - b.num);
-  })();
+  }
+  const subjectTypes = () => Object.keys(TYPE_META).filter(t => QUESTIONS.some(q => q.type === t));
+  function rebuildData() {
+    const sid = currentSubject().id;
+    QUESTIONS = ALL_QUESTIONS.filter(q => (q.subject || 'algo') === sid);
+    BY_ID = new Map(QUESTIONS.map(q => [q.id, q]));
+    CHAPTERS = computeChapters();
+  }
+  const wrongCount = () => Object.keys(S.wrong).filter(id => BY_ID.has(id)).length;
+  const favCount = () => S.favorites.filter(id => BY_ID.has(id)).length;
+  const SUBJECT_COUNTS = ALL_QUESTIONS.reduce((m, q) => { const s = q.subject || 'algo'; m[s] = (m[s] || 0) + 1; return m; }, {});
+  const ALL_BY_ID = new Map(ALL_QUESTIONS.map(q => [q.id, q]));
 
   /* ---------- 工具 ---------- */
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -57,6 +74,23 @@
     s = s.replace(/[（(]\s*[）)]/g, '');
     return s;
   }
+  function answerVariants(s) {
+    const raw = String(s == null ? '' : s);
+    const out = [raw];
+    const m = raw.match(/[（(]([^）)]*)[）)]/);
+    if (m) {
+      out.push(m[1]);
+      out.push(raw.replace(/[（(][^）)]*[）)]/g, ''));
+      m[1].split(/[，,、/]/).forEach(x => out.push(x));
+    }
+    raw.replace(/[（(][^）)]*[）)]/g, '').split(/[，,、/]/).forEach(x => { if (x.trim()) out.push(x); });
+    return out.map(normAnswer).filter(Boolean);
+  }
+  function fillMatch(user, expected) {
+    const u = normAnswer(user);
+    if (!u) return false;
+    return answerVariants(expected).some(v => v === u);
+  }
   const isSubjective = q => q.type === 'short' || q.type === 'algo';
   const hasBlanks = q => q.type === 'fill';
 
@@ -66,7 +100,7 @@
     settings: { theme: 'auto', scale: 1, dailyGoal: 20, shuffle: false, autoNext: false, examSubjective: false },
     records: {}, wrong: {}, favorites: [], notes: {}, mastery: {},
     history: [], daily: {}, practice: null, exam: null, lastExam: null,
-    ui: { search: '', chapter: 'all', type: 'all', diff: 'all', status: 'all' }
+    ui: { subject: 'algo', search: '', chapter: 'all', type: 'all', diff: 'all', status: 'all' }
   };
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
   function loadState() {
@@ -81,6 +115,8 @@
     } catch (e) { console.warn('state load failed', e); return clone(DEFAULT_STATE); }
   }
   let S = loadState();
+  if (!SUBJECTS.some(s => s.id === S.ui.subject)) S.ui.subject = SUBJECTS[0].id;
+  rebuildData();
   function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { console.warn('save failed', e); } }
 
   /* ---------- 图标 ---------- */
@@ -154,10 +190,13 @@
   }
 
   /* ---------- 统计辅助 ---------- */
-  function attemptedCount() { return Object.keys(S.records).length; }
+  function attemptedCount() { return QUESTIONS.filter(q => S.records[q.id]).length; }
   function accuracy() {
     let c = 0, w = 0;
-    for (const r of Object.values(S.records)) { c += r.correct || 0; w += r.wrong || 0; }
+    for (const q of QUESTIONS) {
+      const r = S.records[q.id]; if (!r) continue;
+      c += r.correct || 0; w += r.wrong || 0;
+    }
     return (c + w) ? Math.round(c / (c + w) * 100) : 0;
   }
   function todayCount() { return S.daily[dateKey()] || 0; }
@@ -194,6 +233,35 @@
   }
   function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
+  function syncSubjectChrome() {
+    const cur = currentSubject();
+    const sel = $('#subjectSel');
+    if (sel) sel.innerHTML = SUBJECTS.map(s => `<option value="${s.id}" title="${esc(s.name)}"${s.id === cur.id ? ' selected' : ''}>${esc(s.short)} ${SUBJECT_COUNTS[s.id] || 0} 题</option>`).join('');
+    const bs = $('#brandSubject');
+    if (bs) bs.textContent = cur.name;
+    document.title = `${cur.name} · 多科刷题`;
+  }
+
+  function switchSubject(id) {
+    const cur = currentSubject();
+    if (id === cur.id) return;
+    if (S.exam && Array.isArray(S.exam.ids) && S.exam.ids.length) {
+      toast('考试进行中，请先交卷再切换科目'); syncSubjectChrome(); return;
+    }
+    const activePractice = S.practice && Array.isArray(S.practice.ids) && S.practice.index < S.practice.ids.length;
+    const doSwitch = () => {
+      if (S.practice) S.practice = null;
+      S.ui.subject = id;
+      S.ui.search = ''; S.ui.chapter = 'all'; S.ui.type = 'all'; S.ui.diff = 'all'; S.ui.status = 'all';
+      const gs = $('#globalSearch'); if (gs) gs.value = '';
+      save(); rebuildData(); syncSubjectChrome(); route();
+      toast(`已切换到「${subjectDef(id).name}」`, 'ok');
+    };
+    if (activePractice) {
+      confirmDialog('切换科目', '切换科目会结束当前未完成的练习，确定继续？', '切换').then(ok => { if (ok) doSwitch(); else syncSubjectChrome(); });
+    } else doSwitch();
+  }
+
   function route() {
     const { name, rest } = parseHash();
     if (examTimer) { clearInterval(examTimer); examTimer = null; }
@@ -202,7 +270,7 @@
     const mroot = $('#modalRoot');
     if (mroot) mroot.innerHTML = '';
     $$('#nav a, #tabbar a').forEach(a => a.classList.toggle('active', a.dataset.nav === name));
-    $('#navWrongBadge').textContent = Object.keys(S.wrong).length || '';
+    $('#navWrongBadge').textContent = wrongCount() || '';
     const view = $('#view');
     view.scrollTop = 0;
     window.scrollTo({ top: 0 });
@@ -243,7 +311,7 @@
     });
     $('#menuBtn').innerHTML = icon('menu');
     document.querySelector('.search-pill > span').innerHTML = icon('search');
-    $('#navWrongBadge').textContent = Object.keys(S.wrong).length || '';
+    $('#navWrongBadge').textContent = wrongCount() || '';
   }
 
   function applyTheme() {
@@ -287,8 +355,8 @@
     const att = attemptedCount();
     const acc = accuracy();
     const stk = streak();
-    const wrongN = Object.keys(S.wrong).length;
-    const favN = S.favorites.length;
+    const wrongN = wrongCount();
+    const favN = favCount();
     const ringR = 46, circ = 2 * Math.PI * ringR, off = circ * (1 - pct / 100);
     const hasSession = S.practice && S.practice.ids && S.practice.index < S.practice.ids.length;
     const weak = CHAPTERS.map(c => {
@@ -313,9 +381,9 @@
       <div class="dash-grid">
         <div class="hero">
           <div class="hero-copy">
-            <div class="eyebrow">ALGORITHM PRACTICE</div>
-            <h2>${hasSession ? '继续上次的练习' : '今天也来刷几道算法题'}</h2>
-            <p>${hasSession ? `已进行到第 ${S.practice.index + 1} / ${S.practice.ids.length} 题，继续保持节奏。` : '题库覆盖 8 个章节 · 315 道题目，边刷边记，稳扎稳打。'}</p>
+            <div class="eyebrow">PRACTICE · ${esc(currentSubject().short)}</div>
+            <h2>${hasSession ? '继续上次的练习' : '今天也来刷几道题'}</h2>
+            <p>${hasSession ? `已进行到第 ${S.practice.index + 1} / ${S.practice.ids.length} 题，继续保持节奏。` : `题库覆盖 ${CHAPTERS.length} 个章节 · ${QUESTIONS.length} 道题目，边刷边记，稳扎稳打。`}</p>
             <div class="hero-actions">
               <button class="btn solid" data-act="${hasSession ? 'resumePractice' : 'startRandom'}">${icon('play')}${hasSession ? '继续练习' : '开始练习'}</button>
               <button class="btn" data-act="go" data-href="#/exam">${icon('clock')}模拟考试</button>
@@ -343,7 +411,7 @@
       </div>
 
       <div class="stat-row">
-        <div class="stat"><div class="k">${icon('library')}题库总量</div><div class="v">${QUESTIONS.length}<small>道</small></div><div class="d">8 个章节 · 6 种题型</div></div>
+        <div class="stat"><div class="k">${icon('library')}题库总量</div><div class="v">${QUESTIONS.length}<small>道</small></div><div class="d">${CHAPTERS.length} 个章节 · ${['single','multi','judge','fill','short','algo'].filter(t => QUESTIONS.some(q => q.type === t)).length} 种题型</div></div>
         <div class="stat"><div class="k">${icon('target')}已练习</div><div class="v">${att}<small>道</small></div><div class="d">${Math.round(att / QUESTIONS.length * 100)}% 题库覆盖</div></div>
         <div class="stat"><div class="k">${icon('check')}总正确率</div><div class="v">${acc}<small>%</small></div><div class="d ${acc >= 80 ? 'up' : ''}">${acc >= 80 ? '状态不错，继续加油' : '稳扎稳打，及时复盘'}</div></div>
         <div class="stat"><div class="k">${icon('flame')}连续打卡</div><div class="v">${stk}<small>天</small></div><div class="d">${t >= goal ? '今日目标已达成 🎉' : `今日还差 ${Math.max(0, goal - t)} 题达标`}</div></div>
@@ -435,7 +503,7 @@
         </select>
         <select class="select" data-filter="type">
           <option value="all">全部题型</option>
-          ${Object.entries(TYPE_META).map(([k, v]) => `<option value="${k}" ${f.type === k ? 'selected' : ''}>${v.label}题</option>`).join('')}
+          ${subjectTypes().map(k => `<option value="${k}" ${f.type === k ? 'selected' : ''}>${TYPE_META[k].label}题</option>`).join('')}
         </select>
         <select class="select" data-filter="diff">
           <option value="all">全部难度</option>
@@ -563,8 +631,9 @@
 
   /* ---------- 练习 ---------- */
   function startPractice(ids, mode = 'seq', title = '练习') {
+    if (S.exam && S.exam.active) { toast('考试进行中，请先交卷再练习'); return; }
     if (!ids.length) { toast('没有可练习的题目'); return; }
-    S.practice = { ids, index: 0, mode, title, answers: {}, startedAt: Date.now(), order: mode };
+    S.practice = { ids, index: 0, mode, title, answers: {}, startedAt: Date.now(), order: mode, subject: currentSubject().id };
     save();
     go('#/practice');
   }
@@ -760,7 +829,7 @@
       const n = Math.max((q.blanks || []).length, q.blankCount || 0) || 1;
       value = Array.from({ length: n }, (_, i) => (st.pending && st.pending[i]) || '');
       if (!value.some(v => String(v).trim())) { toast('请填写答案'); return; }
-      detail = value.map((v, i) => normAnswer(v) === normAnswer((q.blanks || [])[i] || ''));
+      detail = value.map((v, i) => fillMatch(v, (q.blanks || [])[i] || ''));
       correct = detail.every(Boolean);
     } else if (isSubjective(q)) {
       return;
@@ -816,7 +885,7 @@
       else if (a && a.rated) { answered++; if (a.rated === 'know') correct++; }
     }
     if (answered > 0) {
-      S.history.push({ ts: Date.now(), mode: 'practice', total: answered, correct, duration: Date.now() - p.startedAt, title: p.title });
+      S.history.push({ ts: Date.now(), mode: 'practice', total: answered, correct, duration: Date.now() - p.startedAt, title: p.title, subject: p.subject || currentSubject().id });
       if (S.history.length > 200) S.history = S.history.slice(-200);
     }
     S.practice = null; save();
@@ -858,7 +927,7 @@
               <label>题型</label>
               <select class="select" id="psType">
                 <option value="all">全部题型</option>
-                ${Object.entries(TYPE_META).map(([k, v]) => `<option value="${k}">${v.label}题</option>`).join('')}
+                ${subjectTypes().map(k => `<option value="${k}">${TYPE_META[k].label}题</option>`).join('')}
               </select>
             </div>
             <div class="field">
@@ -931,7 +1000,7 @@
             <div class="field">
               <label>包含题型</label>
               <div class="check-row">
-                ${Object.entries(TYPE_META).map(([k, v], i) => `<label class="check"><input type="checkbox" data-type="${k}" ${i < 4 ? 'checked' : ''}>${v.label}题</label>`).join('')}
+                ${subjectTypes().map((k, i) => `<label class="check"><input type="checkbox" data-type="${k}" ${i < 4 ? 'checked' : ''}>${TYPE_META[k].label}题</label>`).join('')}
               </div>
               <span class="hint">默认为客观题；勾选简答 / 算法设计题后，交卷时需自评。</span>
             </div>
@@ -961,9 +1030,15 @@
     if (chapter !== 'all') pool = pool.filter(q => String(q.chapter) === chapter);
     if (!pool.length) { toast('该范围下没有题目'); return; }
     const ids = shuffle(pool).slice(0, Math.min(count, pool.length)).map(q => q.id);
-    S.exam = { ids, index: 0, answers: {}, flags: {}, startedAt: Date.now(), duration: mins * 60 * 1000, active: true, chapter, mins };
-    save();
-    go('#/exam');
+    const build = () => {
+      if (S.practice) S.practice = null;
+      S.exam = { ids, index: 0, answers: {}, flags: {}, startedAt: Date.now(), duration: mins * 60 * 1000, active: true, chapter, mins, subject: currentSubject().id };
+      save();
+      go('#/exam');
+    };
+    if (S.practice && Array.isArray(S.practice.ids) && S.practice.index < S.practice.ids.length) {
+      confirmDialog('开始考试？', '开始考试会结束当前未完成的练习，确定继续？', '开始').then(ok => { if (ok) build(); });
+    } else build();
   }
 
   function examRemaining() {
@@ -1113,7 +1188,7 @@
         if (!a || !hasExamAnswer(a)) ok = false;
         else if (q.type === 'fill') {
           const val = Array.isArray(a.value) ? a.value : [];
-          detail = val.map((v, i) => normAnswer(v) === normAnswer((q.blanks || [])[i] || ''));
+          detail = val.map((v, i) => fillMatch(v, (q.blanks || [])[i] || ''));
           ok = detail.every(Boolean);
         } else if (q.type === 'multi') ok = String(a.value).split('').sort().join('') === q.answer.split('').sort().join('');
         else ok = String(a.value) === String(q.answer);
@@ -1125,10 +1200,10 @@
       const result = {
         ts: t, ids: e.ids.slice(), answers, total, correct, score, subjective,
         duration: Date.now() - e.startedAt, beginAt: e.startedAt,
-        title: e.chapter === 'all' ? '模拟考试 · 全部章节' : `模拟考试 · 第${e.chapter}章`
+        title: `${e.subject ? subjectDef(e.subject).short + ' · ' : ''}${e.chapter === 'all' ? '模拟考试 · 全部章节' : `模拟考试 · 第${e.chapter}章`}`
       };
       S.lastExam = result;
-      S.history.push({ ts: t, mode: 'exam', total, correct, duration: result.duration, title: result.title, score });
+      S.history.push({ ts: t, mode: 'exam', total, correct, duration: result.duration, title: result.title, score, subject: e.subject || currentSubject().id });
       if (S.history.length > 200) S.history = S.history.slice(-200);
       S.exam = null; save();
       go('#/exam/result');
@@ -1169,7 +1244,7 @@
         <div class="section-title">答题回顾 <span class="sub">点击查看详情</span></div>
         <div class="review-list">
           ${r.ids.map((id, i) => {
-            const q = BY_ID.get(id); if (!q) return '';
+            const q = ALL_BY_ID.get(id); if (!q) return '';
             const a = r.answers[id] || {};
             const sub = isSubjective(q);
             const ok = sub ? a.rated === 'know' : a.correct;
@@ -1187,7 +1262,7 @@
 
   function reviewExam(id) {
     const r = S.lastExam; if (!r) return;
-    const q = BY_ID.get(id); if (!q) return;
+    const q = ALL_BY_ID.get(id); if (!q) return;
     const a = r.answers[id] || {};
     const sub = isSubjective(q);
     let mine = a.value;
@@ -1292,19 +1367,19 @@
       const cc = sum(recs.map(q => S.records[q.id].correct || 0));
       return { ...c, done: recs.length, total: qs.length, acc: cw ? Math.round(cc / cw * 100) : null };
     });
-    const hist = S.history.slice().reverse();
+    const hist = S.history.slice().reverse().filter(h => (h.subject || 'algo') === currentSubject().id);
     view.innerHTML = `
-      <div class="page-head"><div><h1>学习统计</h1><p>用数据复盘你的算法学习</p></div></div>
+      <div class="page-head"><div><h1>学习统计</h1><p>${esc(currentSubject().name)} · 用数据复盘学习情况</p></div></div>
       <div class="stat-cards">
         <div class="big-stat"><div class="k">累计作答</div><div class="v">${att}<small> 题</small></div><div class="d">题库覆盖率 ${Math.round(att / QUESTIONS.length * 100)}%</div></div>
         <div class="big-stat"><div class="k">总正确率</div><div class="v">${acc}<small>%</small></div><div class="d">${acc >= 80 ? '优秀水平' : acc >= 60 ? '基础扎实' : '继续努力'}</div></div>
         <div class="big-stat"><div class="k">连续打卡</div><div class="v">${stk}<small> 天</small></div><div class="d">今日 ${todayCount()} 题</div></div>
-        <div class="big-stat"><div class="k">错题 / 收藏</div><div class="v">${Object.keys(S.wrong).length}<small> / ${S.favorites.length}</small></div><div class="d">错题需及时复盘</div></div>
+        <div class="big-stat"><div class="k">错题 / 收藏</div><div class="v">${wrongCount()}<small> / ${favCount()}</small></div><div class="d">错题需及时复盘</div></div>
       </div>
 
       <div class="two-col">
         <div class="card chart-card">
-          <div class="section-title">近 7 天刷题量 <span class="sub">共 ${sum(daily.map(d => d.v))} 题</span></div>
+          <div class="section-title">近 7 天刷题量 <span class="sub">全部科目 · 共 ${sum(daily.map(d => d.v))} 题</span></div>
           <div class="bars">
             ${daily.map(d => `<div class="bar-col"><span class="bv">${d.v || ''}</span><div class="bar ${d.today ? 'today' : ''}" style="height:${Math.max(3, d.v / maxV * 100)}%"></div><span class="bl">${d.label}</span></div>`).join('')}
           </div>
@@ -1326,7 +1401,7 @@
           <table class="table">
             <thead><tr><th>题型</th><th>题量</th><th>已练</th><th>答对</th><th>正确率</th></tr></thead>
             <tbody>
-              ${Object.entries(tstats).map(([k, v]) => {
+              ${Object.entries(tstats).filter(([k]) => tstats[k].total > 0).map(([k, v]) => {
                 const t = v.correct + v.wrong;
                 return `<tr><td>${typeChip(k)}</td><td class="num">${v.total}</td><td class="num">${v.done}</td><td class="num">${v.correct}</td><td class="num">${t ? Math.round(v.correct / t * 100) + '%' : '—'}</td></tr>`;
               }).join('')}
@@ -1405,11 +1480,11 @@
           <div class="card pad">
             <div class="section-title">${icon('book')} 关于题库</div>
             <div class="about-list">
-              <div><b>题库来源：</b>《算法设计与分析》课程题库（PDF 解析）</div>
-              <div><b>题目数量：</b>${QUESTIONS.length} 道</div>
+              <div><b>题库来源：</b>${esc(currentSubject().source || currentSubject().name)}</div>
+              <div><b>题目数量：</b>${QUESTIONS.length} 道（全部科目共 ${ALL_QUESTIONS.length} 道）</div>
               <div><b>章节覆盖：</b>${CHAPTERS.length} 个章节</div>
-              <div><b>题型：</b>单选 ${QUESTIONS.filter(q => q.type === 'single').length} · 多选 ${QUESTIONS.filter(q => q.type === 'multi').length} · 判断 ${QUESTIONS.filter(q => q.type === 'judge').length} · 填空 ${QUESTIONS.filter(q => q.type === 'fill').length} · 简答 ${QUESTIONS.filter(q => q.type === 'short').length} · 算法设计 ${QUESTIONS.filter(q => q.type === 'algo').length}</div>
-              <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)">部分算法设计题在原始题库中没有参考答案，其解题思路与参考代码由 AI 生成，仅供学习参考，欢迎自行验证。</div>
+              <div><b>题型：</b>${['single','multi','judge','fill','short','algo'].map(t => ({t, n: QUESTIONS.filter(q => q.type === t).length})).filter(x => x.n).map(x => `${TYPE_META[x.t].label} ${x.n}`).join(' · ')}</div>
+              <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)">${currentSubject().id === 'algo' ? '部分算法设计题在原始题库中没有参考答案，其解题思路与参考代码由 AI 生成，仅供学习参考。' : currentSubject().id === 'co' ? '本题库为扫描件整理，仅收录题号旁手写打 √ 的题目，参考答案由 AI 生成。' : currentSubject().id === 'dm' ? '原始试卷未附答案，参考答案由 AI 生成，仅供复习参考。' : '本题库答案来自原始试卷，可直接用于自测。'}</div>
             </div>
           </div>
           <div class="card pad" style="margin-top:16px">
@@ -1442,7 +1517,10 @@
         S = Object.assign(clone(DEFAULT_STATE), obj);
         S.settings = Object.assign(clone(DEFAULT_STATE.settings), obj.settings || {});
         S.ui = Object.assign(clone(DEFAULT_STATE.ui), obj.ui || {});
+        if (!SUBJECTS.some(s => s.id === S.ui.subject)) S.ui.subject = SUBJECTS[0].id;
         S.practice = null; S.exam = null;
+        rebuildData(); syncSubjectChrome();
+        const gs = $('#globalSearch'); if (gs) gs.value = S.ui.search || '';
         save(); applyTheme(); toast('数据已导入', 'ok'); go('#/home');
       } catch (e) { toast('导入失败：' + e.message, 'bad'); }
     };
@@ -1454,7 +1532,7 @@
     const blob = new Blob([data], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `算法刷题-学习数据-${dateKey()}.json`;
+    a.download = `多科刷题-学习数据-${dateKey()}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     toast('已导出学习数据', 'ok');
@@ -1466,7 +1544,7 @@
     closeModal() { closeModal(); },
     openQuestion(el) { openQuestionModal(el.dataset.id); },
     page(el) { bankPage = +el.dataset.page; viewBank($('#view')); },
-    resetFilters() { S.ui = { search: '', chapter: 'all', type: 'all', diff: 'all', status: 'all' }; bankPage = 1; save(); viewBank($('#view')); },
+    resetFilters() { S.ui = { subject: S.ui.subject, search: '', chapter: 'all', type: 'all', diff: 'all', status: 'all' }; bankPage = 1; save(); viewBank($('#view')); },
     startFiltered() { const list = filteredQuestions(); startPractice((S.settings.shuffle ? shuffle(list) : list).map(q => q.id), 'seq', '题库练习 · 随机'); },
     startFilteredSeq() { const list = filteredQuestions(); const ids = S.settings.shuffle ? shuffle(list.map(q => q.id)) : list.map(q => q.id); startPractice(ids, 'seq', '题库练习'); },
     startRandom() {
@@ -1635,9 +1713,12 @@
   /* ---------- 启动 ---------- */
   applyTheme();
   renderThemeIcon();
+  syncSubjectChrome();
+  const subjectSel = $('#subjectSel');
+  if (subjectSel) subjectSel.addEventListener('change', e => switchSubject(e.target.value));
   route();
   window.addEventListener('hashchange', route);
 
   // expose for debugging / testing
-  window.__APP__ = { get state() { return S; }, save, go, startPractice, QUESTIONS, BY_ID };
+  window.__APP__ = { get state() { return S; }, save, go, startPractice, get QUESTIONS() { return QUESTIONS; }, get BY_ID() { return BY_ID; }, get ALL() { return ALL_QUESTIONS; }, switchSubject, syncSubjectChrome };
 })();

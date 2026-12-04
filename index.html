@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#4f46e5">
-<title>算法刷题 · 算法设计与分析</title>
+<title>多科刷题 · 算法 / 计网 / 离散 / 计组</title>
 <link rel="stylesheet" href="styles.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%234f46e5'/%3E%3Ctext x='32' y='44' font-size='34' font-family='Arial' font-weight='bold' fill='white' text-anchor='middle'%3EA%2B%3C/text%3E%3C/svg%3E">
 </head>
@@ -12,12 +12,16 @@
   <div class="app" id="app">
     <aside class="sidebar" id="sidebar">
       <div class="brand">
-        <div class="brand-logo">A+</div>
+        <div class="brand-logo">题</div>
         <div class="brand-text">
-          <strong>算法刷题</strong>
-          <span>算法设计与分析</span>
+          <strong>多科刷题</strong>
+          <span id="brandSubject">算法设计与分析</span>
         </div>
       </div>
+      <label class="subject-switch">
+        <span>当前科目</span>
+        <select id="subjectSel" aria-label="切换科目"></select>
+      </label>
       <nav class="nav" id="nav">
         <a href="#/home" data-nav="home"><span class="nav-ico" data-icon="home"></span><span>首页</span></a>
         <a href="#/bank" data-nav="bank"><span class="nav-ico" data-icon="library"></span><span>题库</span></a>
