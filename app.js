@@ -600,6 +600,11 @@
       }
       return html;
     }
+    if (q.code) {
+      return `<p style="margin:0 0 10px">${esc(text)}</p>
+        <div class="code-head"><span class="t">${icon('book')} 程序代码</span><button class="code-copy" data-act="copyCode">复制代码</button></div>
+        <pre class="code-block" data-code>${esc(q.code)}</pre>`;
+    }
     const codey = hasBlanks(q) && /【\d+】/.test(text) && /[;{}]/.test(text);
     if (codey) {
       return `<div class="code-block" style="white-space:pre">${esc(text).replace(/【(\d+)】/g, '<span style="color:#fbbf24;font-weight:700">【$1】</span>')}</div>`;
